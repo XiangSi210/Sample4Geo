@@ -32,4 +32,23 @@ We provide a requirements.txt file to ensure compatibility.
 
 ```
 
+## GeoRS / UniGeoRS support
 
+This fork adds ready-to-run support for **GeoRS / UniGeoRS** (satellite + drone + street, tri-view):
+
+- `sample4geo/dataset/geors.py` - train/eval datasets for the GeoRS folder layout
+- `sample4geo/evaluate/geors.py` - multi-positive Recall@K + AP for the six retrieval directions
+- `train_geors.py` / `eval_geors.py` - training and evaluation entry points (CLI overrides, single or multi GPU)
+- `prepare_geors.py` - layout validation and split files (no torch required)
+- `calc_distance_geors.py` - optional virtual-coordinate neighbour dictionary
+
+Dataset layout, commands and caveats are documented in **[GEORS_README.md](GEORS_README.md)** (Chinese). Quick start:
+
+```bash
+mkdir -p data && ln -s /path/to/GeoRS data/GeoRS
+python prepare_geors.py --data-folder ./data/GeoRS
+python train_geors.py --data-folder ./data/GeoRS --model resnet18 --img-size 224 \
+    --batch-size 64 --epochs 2 --pairs-per-scene 2 --eval-every 1 --eval-max-per-scene 1 --gpus 0
+```
+
+Note: GeoRS ships synthetic/virtual scene coordinates, so GPS-based hard-negative sampling is disabled by default; visual similarity sampling (`--sim-sample`) is used instead.

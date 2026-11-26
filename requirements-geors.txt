@@ -1,0 +1,21 @@
+# Environment for Sample4Geo + GeoRS (UniGeoRS)
+#
+# 1) Install the PyTorch build matching your CUDA driver FIRST, e.g.
+#      pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+# 2) Then install the rest:
+#      pip install -r requirements-geors.txt
+#
+# The upper bounds keep the whole original Sample4Geo repo working as well
+# (its own transforms.py / evaluate/university.py rely on albumentations 1.x
+# argument names and numpy.in1d).  The GeoRS code in this repo supports both
+# albumentations 1.x and 2.x, but 1.x is what the original scripts expect.
+
+torch>=2.0
+torchvision>=0.15
+timm>=0.9.0
+albumentations>=1.3.0,<2.0
+opencv-python>=4.7
+numpy>=1.24,<2.0
+pandas>=2.0
+transformers>=4.35
+tqdm>=4.65
