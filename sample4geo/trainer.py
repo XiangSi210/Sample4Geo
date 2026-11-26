@@ -2,7 +2,16 @@ import time
 import torch
 from tqdm import tqdm
 from .utils import AverageMeter
-from torch.cuda.amp import autocast
+
+try:
+    # PyTorch >= 2.4: torch.amp; the legacy torch.cuda.amp API is deprecated
+    from torch.amp import autocast as _amp_autocast
+
+    def autocast():
+        return _amp_autocast(device_type="cuda", enabled=torch.cuda.is_available())
+except ImportError:  # pragma: no cover - older PyTorch
+    from torch.cuda.amp import autocast
+
 import torch.nn.functional as F
 
 def train(train_config, model, dataloader, loss_function, optimizer, scheduler=None, scaler=None):

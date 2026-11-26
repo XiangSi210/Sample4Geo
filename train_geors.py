@@ -27,7 +27,6 @@ import time
 from dataclasses import dataclass
 
 import torch
-from torch.cuda.amp import GradScaler
 from torch.utils.data import DataLoader
 from transformers import (
     get_constant_schedule_with_warmup,
@@ -47,6 +46,18 @@ from sample4geo.loss import InfoNCE
 from sample4geo.model import TimmModel
 from sample4geo.trainer import train
 from sample4geo.utils import Logger, setup_system
+
+
+def build_grad_scaler(init_scale=2.0 ** 10):
+    """Use torch.amp (PyTorch >= 2.4) and fall back to the legacy torch.cuda.amp API."""
+    amp = getattr(torch, "amp", None)
+    if amp is not None and hasattr(amp, "GradScaler"):
+        try:
+            return amp.GradScaler(device="cuda", init_scale=init_scale)
+        except TypeError:
+            pass
+    from torch.cuda.amp import GradScaler
+    return GradScaler(init_scale=init_scale)
 
 
 @dataclass
@@ -318,12 +329,61 @@ def main():
         persistent_workers=config.num_workers > 0,
     )
 
+    # ------------------------------------------------------------------ sampling
+    # NOTE: this has to run before the scheduler is created.  shuffle() replaces
+    # the full pair list with one sampled epoch (pairs_per_scene gallery images
+    # per scene), so len(train_dataloader) is only correct afterwards.
+    sim_dict = None
+
+    if config.gps_sample and config.sim_sample:
+        print("\nWARNING: both GPS and visual similarity sampling were requested; using GPS.")
+        config.sim_sample = False
+
+    if config.gps_sample:
+        print("\n{}[{}]{}".format(30 * "-", "GPS Sampling", 30 * "-"))
+        if not os.path.isfile(config.gps_dict_path):
+            print("ERROR: GPS dictionary not found: {}".format(config.gps_dict_path))
+            print("Build it first with:")
+            print("  python calc_distance_geors.py --data-folder {} --topk {}".format(
+                config.data_folder, config.neighbour_range))
+            sys.exit(1)
+
+        with open(config.gps_dict_path, "rb") as f:
+            sim_dict = pickle.load(f)
+        if not isinstance(sim_dict, dict) or not sim_dict:
+            print("ERROR: {} does not contain a scene -> neighbours dictionary.".format(
+                config.gps_dict_path))
+            sys.exit(1)
+
+        # normalise keys/values to int so they match the dataset scene labels
+        sim_dict = {int(scene): [int(n) for n in neighbours]
+                    for scene, neighbours in sim_dict.items()}
+        print("Loaded GPS dictionary: {} scenes, {} neighbours for the first scene".format(
+            len(sim_dict), len(next(iter(sim_dict.values())))))
+        print("NOTE: GeoRS coordinates are VIRTUAL grid anchors, not surveyed GPS.")
+    elif config.sim_sample:
+        print("\n{}[{}]{}".format(30 * "-", "Scene Similarity Sampling", 30 * "-"))
+        sim_dict = build_scene_similarity(
+            config, model, config.data_folder, sat_transforms_val,
+            batch_size=config.batch_size_eval,
+            num_workers=config.num_workers,
+            neighbour_range=config.neighbour_range,
+        )
+
+    if config.custom_sampling:
+        train_dataset.shuffle(
+            sim_dict,
+            neighbour_select=config.neighbour_select,
+            neighbour_range=config.neighbour_range,
+            pairs_per_scene=config.pairs_per_scene,
+        )
+
     # ------------------------------------------------------------------ loss
     loss_fn = torch.nn.CrossEntropyLoss(label_smoothing=config.label_smoothing)
     loss_function = InfoNCE(loss_function=loss_fn, device=config.device)
 
     if config.mixed_precision and torch.cuda.is_available():
-        scaler = GradScaler(init_scale=2. ** 10)
+        scaler = build_grad_scaler(init_scale=2. ** 10)
     else:
         scaler = None
 
@@ -382,52 +442,6 @@ def main():
     if config.zero_shot:
         print("\n{}[{}]{}".format(30 * "-", "Zero Shot", 30 * "-"))
         evaluate_directions(config=config, model=model, **eval_kwargs)
-
-    # ------------------------------------------------------------------ sampling
-    sim_dict = None
-
-    if config.gps_sample and config.sim_sample:
-        print("\nWARNING: both GPS and visual similarity sampling were requested; using GPS.")
-        config.sim_sample = False
-
-    if config.gps_sample:
-        print("\n{}[{}]{}".format(30 * "-", "GPS Sampling", 30 * "-"))
-        if not os.path.isfile(config.gps_dict_path):
-            print("ERROR: GPS dictionary not found: {}".format(config.gps_dict_path))
-            print("Build it first with:")
-            print("  python calc_distance_geors.py --data-folder {} --topk {}".format(
-                config.data_folder, config.neighbour_range))
-            sys.exit(1)
-
-        with open(config.gps_dict_path, "rb") as f:
-            sim_dict = pickle.load(f)
-        if not isinstance(sim_dict, dict) or not sim_dict:
-            print("ERROR: {} does not contain a scene -> neighbours dictionary.".format(
-                config.gps_dict_path))
-            sys.exit(1)
-
-        # normalise keys/values to int so they match the dataset scene labels
-        sim_dict = {int(scene): [int(n) for n in neighbours]
-                    for scene, neighbours in sim_dict.items()}
-        print("Loaded GPS dictionary: {} scenes, {} neighbours for the first scene".format(
-            len(sim_dict), len(next(iter(sim_dict.values())))))
-        print("NOTE: GeoRS coordinates are VIRTUAL grid anchors, not surveyed GPS.")
-    elif config.sim_sample:
-        print("\n{}[{}]{}".format(30 * "-", "Scene Similarity Sampling", 30 * "-"))
-        sim_dict = build_scene_similarity(
-            config, model, config.data_folder, sat_transforms_val,
-            batch_size=config.batch_size_eval,
-            num_workers=config.num_workers,
-            neighbour_range=config.neighbour_range,
-        )
-
-    if config.custom_sampling:
-        train_dataset.shuffle(
-            sim_dict,
-            neighbour_select=config.neighbour_select,
-            neighbour_range=config.neighbour_range,
-            pairs_per_scene=config.pairs_per_scene,
-        )
 
     # ------------------------------------------------------------------ train
     best_score = 0.0
